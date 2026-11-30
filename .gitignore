@@ -1,0 +1,41 @@
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+venv/
+**/venv/
+**/__pycache__/
+*.py[cod]
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated datasets and experiment outputs
+data/processed/
+data/raw/
+models/*.pkl
+models/experiments/
+
+# Model binaries
+models/*.pkl
+models/**/*.pkl
+
+# Local model caches
+backend/.finbert/
+backend/model-cache/
+
+# Runtime artifacts
+models/runtime/
+results/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Editor and OS
+.vscode/
+.DS_Store
+Thumbs.db

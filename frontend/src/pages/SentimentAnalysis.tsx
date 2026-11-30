@@ -1,0 +1,12 @@
+import { useState } from "react";
+import { BrainCircuit } from "lucide-react";
+import { ArticleInput } from "../components/analyzer/ArticleInput";
+import { AnalysisReport } from "../components/analyzer/AnalysisReport";
+import { analyzeArticle, type AnalysisResult } from "../services/analysisApi";
+import type { NewsArticle } from "../services/api";
+
+export default function SentimentAnalysis({articles,loading,error,onRetry}:{articles:NewsArticle[];loading:boolean;error?:string;onRetry:()=>void}) {
+  const [result,setResult]=useState<AnalysisResult|null>(null); const [busy,setBusy]=useState(false); const [message,setMessage]=useState("");
+  const run=async(payload:{text?:string;url?:string;article_id?:number})=>{setBusy(true);setMessage("");try{setResult(await analyzeArticle(payload));}catch(error:unknown){const detail=(error as {response?:{data?:{detail?:string}}}).response?.data?.detail;setMessage(detail||"Analysis could not be completed. Please try another article.");}finally{setBusy(false);}};
+  return <div className="space-y-8"><div><div className="flex items-center gap-3"><BrainCircuit size={25} className="text-cyan-400"/><h2 className="text-2xl font-semibold text-white">Financial Article Intelligence</h2></div><p className="mt-2 text-sm text-slate-500">Turn a financial article into a structured, evidence-based research brief in minutes.</p></div>{error&&<div className="rounded-xl border border-red-500/30 bg-red-500/5 p-4 text-sm text-red-400">{error}<button type="button" onClick={onRetry} className="ml-3 underline">Retry news loading</button></div>}<ArticleInput articles={articles} busy={busy} onAnalyze={run}/>{busy&&<div className="rounded-2xl border border-slate-800 bg-[#0B121D] p-10 text-center"><div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-cyan-400 border-t-transparent"/><p className="mt-4 text-sm text-slate-400">Extracting article signals and running FinBERT sentence analysis…</p></div>}{message&&<p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/5 p-4 text-sm text-red-400">{message}</p>}{result?<AnalysisReport data={result}/>:!busy&&<div className="rounded-2xl border border-dashed border-slate-700 bg-[#0B121D] p-10 text-center text-sm text-slate-500">Your article-specific summary, sentiment, entities, financial figures, and risks will appear here. {loading?"News database is loading…":""}</div>}</div>;
+}
