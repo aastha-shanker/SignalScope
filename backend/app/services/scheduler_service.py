@@ -3,8 +3,6 @@ import os
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 
-from apscheduler.schedulers.background import BackgroundScheduler
-
 from app.core.database import SessionLocal
 from app.services.ingestion_service import ingest_market_news
 
@@ -12,10 +10,25 @@ logger = logging.getLogger(__name__)
 
 INITIAL_JOB_ID = "initial_news_ingestion"
 HOURLY_JOB_ID = "hourly_news_ingestion"
-scheduler = BackgroundScheduler(timezone="UTC")
 _ingestion_lock = Lock()
 _status_lock = Lock()
 _status = {"last_successful_ingestion_at": None, "last_result": None, "last_failure_at": None}
+
+def _scheduler_default_enabled() -> bool:
+    explicit = os.getenv("ENABLE_SCHEDULER")
+    if explicit is not None and explicit.strip():
+        return explicit.strip().lower() == "true"
+    in_production = os.getenv("APP_ENV", "development").strip().lower() in {"production", "prod"}
+    return not (bool(os.getenv("VERCEL")) or in_production)
+
+
+# APScheduler is enabled in local development and disabled by default in production/Vercel.
+_scheduler_enabled = _scheduler_default_enabled()
+
+scheduler = None
+if _scheduler_enabled:
+    from apscheduler.schedulers.background import BackgroundScheduler
+    scheduler = BackgroundScheduler(timezone="UTC")
 
 
 def _initial_delay_seconds() -> int:
@@ -41,12 +54,39 @@ def _set_status(*, success: dict | None = None, failed: bool = False) -> None:
 
 def ingestion_status() -> dict:
     """Return a public-safe scheduler snapshot without provider details."""
-    jobs = (scheduler.get_job(INITIAL_JOB_ID), scheduler.get_job(HOURLY_JOB_ID))
-    next_runs = [job.next_run_time for job in jobs if job and job.next_run_time]
+    next_runs = []
+    if scheduler is not None:
+        jobs = (scheduler.get_job(INITIAL_JOB_ID), scheduler.get_job(HOURLY_JOB_ID))
+        next_runs = [job.next_run_time for job in jobs if job and job.next_run_time]
     with _status_lock:
         status = dict(_status)
     status["next_scheduled_execution_at"] = min(next_runs).isoformat() if next_runs else None
     return status
+
+
+def run_cron_ingestion(db) -> dict | None:
+    """Execute ingestion under the in-process lock, updating status and rolling back on error.
+
+    Note: ``_ingestion_lock`` only prevents overlapping runs within the same Python
+    process; it does not coordinate across separate serverless instances.
+    """
+    if not _ingestion_lock.acquire(blocking=False):
+        logger.warning("Cron news ingestion skipped because another run is active in this process")
+        return None
+
+    try:
+        logger.info("Cron news ingestion started")
+        stats = ingest_market_news(db=db, symbols=None, limit=10)
+        _set_status(success=stats)
+        logger.info("Cron news ingestion completed (result=%s)", _safe_result(stats))
+        return stats
+    except Exception as error:
+        db.rollback()
+        _set_status(failed=True)
+        logger.error("Cron news ingestion failed (category=%s)", type(error).__name__)
+        raise
+    finally:
+        _ingestion_lock.release()
 
 
 def scheduled_news_ingestion():
@@ -72,6 +112,10 @@ def scheduled_news_ingestion():
 
 def start_scheduler():
     """Register one delayed startup run and one hourly run for this process."""
+    if scheduler is None:
+        logger.info("News scheduler is disabled (ENABLE_SCHEDULER=false)")
+        return
+
     if scheduler.running:
         logger.info("News scheduler is already running")
         return
@@ -101,6 +145,6 @@ def start_scheduler():
 
 
 def stop_scheduler():
-    if scheduler.running:
+    if scheduler is not None and scheduler.running:
         scheduler.shutdown(wait=False)
         logger.info("News scheduler stopped")

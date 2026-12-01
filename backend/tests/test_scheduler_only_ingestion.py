@@ -252,3 +252,135 @@ class SchedulerOnlyIngestionTests(unittest.TestCase):
             self.assertEqual(status.status_code, 200)
             self.assertIn("last_successful_ingestion_at", status.json())
             self.assertIn("next_scheduled_execution_at", status.json())
+
+    def test_cron_ingest_requires_valid_cron_secret_and_fails_closed(self):
+        with patch("app.services.news_service.httpx.get", side_effect=AssertionError("Marketaux must not be called")):
+            
+            env_without_cron = {k: v for k, v in os.environ.items() if k != "CRON_SECRET"}
+            with patch.dict(os.environ, env_without_cron, clear=True):
+                res = self.client.post("/api/cron/ingest", headers={"Authorization": "Bearer anything"})
+                self.assertEqual(res.status_code, 401)
+
+            # Invalid or missing header when CRON_SECRET is set
+            with patch.dict(os.environ, {"CRON_SECRET": "cron-secret-123"}, clear=False):
+                self.assertEqual(self.client.post("/api/cron/ingest").status_code, 401)
+                self.assertEqual(
+                    self.client.get("/api/cron/ingest", headers={"Authorization": "Bearer wrong"}).status_code,
+                    401,
+                )
+
+        self.assertEqual(self._db_counts(), (0, 0, 0))
+
+        mocked_articles = [
+            {
+                "title": "NVIDIA raises revenue guidance on strong data center demand",
+                "source": "MarketWire",
+                "url": "https://example.com/news/nvidia-cron",
+                "published_at": "2026-11-29T10:00:00Z",
+                "entities": [{"symbol": "NVDA", "name": "NVIDIA"}],
+            }
+        ]
+        with (
+            patch.dict(os.environ, {"CRON_SECRET": "cron-secret-123"}, clear=False),
+            patch("app.services.ingestion_service.finbert_service", _StubFinBERT()),
+            patch("app.services.news_service.httpx.get", return_value=_mock_marketaux_response(mocked_articles)),
+        ):
+            res = self.client.get("/api/cron/ingest", headers={"Authorization": "Bearer cron-secret-123"})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["inserted"], 1)
+        self.assertEqual(self._db_counts(), (1, 1, 1))
+
+    def test_ingestion_persists_articles_with_null_sentiment_when_finbert_fails(self):
+        from app.services.ingestion_service import ingest_market_news
+
+        existing_articles = [
+            {
+                "title": "Apple raises revenue guidance after quarterly earnings",
+                "source": "TechFinance",
+                "url": "https://example.com/news/existing-with-sentiment",
+                "published_at": "2026-11-29T08:00:00Z",
+                "entities": [{"symbol": "AAPL", "name": "Apple"}],
+            }
+        ]
+        new_articles = [
+            {
+                "title": "NVIDIA beats quarterly earnings expectations",
+                "source": "MarketWire",
+                "url": "https://example.com/news/nvda-null-sentiment",
+                "published_at": "2026-11-29T10:00:00Z",
+                "entities": [{"symbol": "NVDA", "name": "NVIDIA"}],
+            }
+        ]
+
+        # 1. Seed an existing article with sentiment
+        with (
+            patch("app.services.ingestion_service.finbert_service", _StubFinBERT()),
+            patch("app.services.news_service.httpx.get", return_value=_mock_marketaux_response(existing_articles)),
+            self.TestSessionLocal() as db,
+        ):
+            first_stats = ingest_market_news(db=db, limit=1)
+        self.assertEqual(first_stats["saved"], 1)
+        self.assertEqual(first_stats["analyzed"], 1)
+        self.assertEqual(first_stats["pending_sentiment"], 0)
+        self.assertEqual(self._db_counts(), (1, 1, 1))
+
+        # 2. Ingest new article while FinBERT deliberately fails (e.g. HTTP 402)
+        failing_finbert = MagicMock()
+        failing_finbert.predict.side_effect = RuntimeError("Hugging Face Inference Providers credits exhausted.")
+        with (
+            patch("app.services.ingestion_service.finbert_service", failing_finbert),
+            patch("app.services.news_service.httpx.get", return_value=_mock_marketaux_response(new_articles)),
+            self.TestSessionLocal() as db,
+        ):
+            second_stats = ingest_market_news(db=db, limit=1)
+
+        self.assertEqual(second_stats["fetched"], 1)
+        self.assertEqual(second_stats["saved"], 1)
+        self.assertEqual(second_stats["inserted"], 1)
+        self.assertEqual(second_stats["analyzed"], 0)
+        self.assertEqual(second_stats["pending_sentiment"], 1)
+        self.assertEqual(second_stats["failed"], 0)
+
+        # Article and entity saved; sentiment count unchanged (NULL for new article)
+        self.assertEqual(self._db_counts(), (2, 1, 2))
+
+        with self.TestSessionLocal() as db:
+            saved_new = db.query(NewsArticle).filter(
+                NewsArticle.article_url == "https://example.com/news/nvda-null-sentiment"
+            ).first()
+            saved_existing = db.query(NewsArticle).filter(
+                NewsArticle.article_url == "https://example.com/news/existing-with-sentiment"
+            ).first()
+            self.assertIsNotNone(saved_new)
+            self.assertIsNone(saved_new.sentiment)
+            self.assertIsNotNone(saved_existing.sentiment)
+            self.assertEqual(saved_existing.sentiment.sentiment_label, "positive")
+
+        # GET /api/news returns both articles cleanly
+        res = self.client.get("/api/news")
+        self.assertEqual(res.status_code, 200)
+        articles = res.json()["articles"]
+        self.assertEqual(len(articles), 2)
+        by_url = {item["article_url"]: item for item in articles}
+        self.assertIsNone(by_url["https://example.com/news/nvda-null-sentiment"]["sentiment"])
+        self.assertIsNone(by_url["https://example.com/news/nvda-null-sentiment"]["scores"])
+        self.assertEqual(by_url["https://example.com/news/existing-with-sentiment"]["sentiment"], "positive")
+
+    def test_scheduler_defaults_disabled_in_production_and_vercel(self):
+        with patch.dict(os.environ, {"APP_ENV": "development"}, clear=True):
+            self.assertTrue(scheduler_service._scheduler_default_enabled())
+        with patch.dict(os.environ, {"APP_ENV": "production"}, clear=True):
+            self.assertFalse(scheduler_service._scheduler_default_enabled())
+        with patch.dict(os.environ, {"VERCEL": "1"}, clear=True):
+            self.assertFalse(scheduler_service._scheduler_default_enabled())
+        with patch.dict(os.environ, {"VERCEL": "1", "ENABLE_SCHEDULER": "true"}, clear=True):
+            self.assertTrue(scheduler_service._scheduler_default_enabled())
+
+    def test_cron_ingest_returns_409_when_in_process_lock_is_held(self):
+        scheduler_service._ingestion_lock.acquire()
+        try:
+            with patch.dict(os.environ, {"CRON_SECRET": "cron-secret-123"}, clear=False):
+                res = self.client.post("/api/cron/ingest", headers={"Authorization": "Bearer cron-secret-123"})
+            self.assertEqual(res.status_code, 409)
+        finally:
+            scheduler_service._ingestion_lock.release()

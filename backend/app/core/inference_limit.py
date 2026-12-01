@@ -1,4 +1,3 @@
-"""Bound concurrent local FinBERT inference for the single-instance deployment."""
 
 import os
 from contextlib import contextmanager
@@ -35,6 +34,6 @@ inference_limiter = InferenceLimiter(INFERENCE_MAX_CONCURRENCY)
 
 
 def inference_capacity():
-    """FastAPI dependency that releases the permit even if route code fails."""
+    
     with inference_limiter.permit():
         yield

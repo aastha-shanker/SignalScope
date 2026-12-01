@@ -1,12 +1,41 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import hmac
+import os
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.dependencies import get_db
 from app.models.news import NewsArticle
-from app.services.scheduler_service import ingestion_status
+from app.services.scheduler_service import ingestion_status, run_cron_ingestion
 
 router = APIRouter(prefix="/api/news", tags=["News"])
+cron_router = APIRouter(prefix="/api/cron", tags=["Cron"])
+
+
+def _verify_cron_secret(authorization: str | None = Header(default=None)) -> None:
+    expected = os.getenv("CRON_SECRET", "").strip()
+    if not expected:
+        raise HTTPException(status_code=401, detail="Unauthorized.")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized.")
+    provided = authorization[len("Bearer "):].strip()
+    if not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized.")
+
+
+@cron_router.api_route("/ingest", methods=["GET", "POST"], dependencies=[Depends(_verify_cron_secret)])
+def cron_ingest(db: Session = Depends(get_db)):
+    stats = run_cron_ingestion(db=db)
+    if stats is None:
+        raise HTTPException(status_code=409, detail="Ingestion already in progress.")
+    return {
+        "status": "ok",
+        "fetched": stats["fetched"],
+        "inserted": stats["inserted"],
+        "skipped": stats["skipped"],
+        "failed": stats["failed"],
+    }
 
 
 @router.get("/status")

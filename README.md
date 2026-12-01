@@ -277,8 +277,8 @@ The ingestion process runs through APScheduler.
 |---|---|
 | Frontend | React, Vite, TypeScript, Tailwind CSS |
 | Backend | Python, FastAPI |
-| Machine Learning | FinBERT, PyTorch, Hugging Face Transformers |
-| NLP Baselines | TF-IDF, Logistic Regression, SVM |
+| Machine Learning (Backend Inference) | FinBERT (`ProsusAI/finbert` via Hugging Face Inference API) |
+| Offline ML Experiments | PyTorch, Hugging Face Transformers, TF-IDF, Logistic Regression, SVM |
 | Database | PostgreSQL |
 | ORM | SQLAlchemy |
 | Migrations | Alembic |
@@ -422,7 +422,14 @@ Configure the variables listed in:
 backend/.env.example
 ```
 
-These include the database connection, Marketaux API credentials, model configuration, and backend security settings.
+These include the database connection (`DATABASE_URL` with `postgresql+psycopg://`), Marketaux API credentials (`MARKETAUX_API_TOKEN`), Hugging Face Inference API token (`HF_TOKEN`), scheduler controls (`ENABLE_SCHEDULER`, `CRON_SECRET`), and backend security settings.
+
+### Vercel Deployment (Backend)
+
+The `backend/vercel.json` configuration deploys the FastAPI application as a Python serverless function without PyTorch or local model weights:
+
+- Set `FINBERT_API_URL`, `DATABASE_URL`, `MARKETAUX_API_TOKEN`, `CORS_ALLOWED_ORIGINS`, `APP_ENV=production`, `ENABLE_SCHEDULER=false`, and `CRON_SECRET` in Vercel Project Environment Variables.
+- In-process `APScheduler` is disabled by default in production/Vercel; configure an external scheduler (such as `cron-job.org`) to call `POST https://<your-backend-domain>/api/cron/ingest` hourly (`0 * * * *`) with `Authorization: Bearer <CRON_SECRET>`.
 
 ### Frontend
 
@@ -450,6 +457,7 @@ The backend exposes REST endpoints for the application's main functionality.
 |---|---|
 | `/api/news` | Retrieve stored financial news |
 | `/api/news/status` | Retrieve ingestion status information |
+| `/api/cron/ingest` | Protected cron ingestion endpoint (`CRON_SECRET`) |
 | `/api/sentiment/analyze-article` | Analyze submitted article content |
 | `/api/analysis` | Access article analysis functionality |
 

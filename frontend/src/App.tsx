@@ -40,7 +40,7 @@ type Page = "overview" | "news" | "sentiment" | "watchlist";
 const pageDetails: Record<Page, { breadcrumb: string; title: string }> = {
   overview: { breadcrumb: "WORKSPACE / OVERVIEW", title: "Market Intelligence" },
   news: { breadcrumb: "WORKSPACE / NEWS INTELLIGENCE", title: "News Intelligence" },
-  sentiment: { breadcrumb: "WORKSPACE / SENTIMENT ANALYSIS", title: "Sentiment Analysis" },
+  sentiment: { breadcrumb: "WORKSPACE / ARTICLE ANALYSIS", title: "Article Analysis" },
   watchlist: { breadcrumb: "WORKSPACE / WATCHLIST", title: "Watchlist" },
 };
 
@@ -147,7 +147,7 @@ function App() {
           <nav className="space-y-2">
             <SidebarItem icon={<LayoutDashboard size={18} />} label="Overview" active={activePage === "overview"} onClick={() => setActivePage("overview")} />
             <SidebarItem icon={<Newspaper size={18} />} label="News Intelligence" active={activePage === "news"} onClick={() => setActivePage("news")} />
-            <SidebarItem icon={<BarChart3 size={18} />} label="Sentiment Analysis" active={activePage === "sentiment"} onClick={() => setActivePage("sentiment")} />
+            <SidebarItem icon={<BarChart3 size={18} />} label="Article Analysis" active={activePage === "sentiment"} onClick={() => setActivePage("sentiment")} />
             <SidebarItem icon={<Wallet size={18} />} label="Watchlist" active={activePage === "watchlist"} onClick={() => setActivePage("watchlist")} />
           </nav>
 

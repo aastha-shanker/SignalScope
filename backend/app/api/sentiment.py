@@ -1,4 +1,6 @@
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.inference_limit import inference_capacity
@@ -12,10 +14,11 @@ from app.schemas.sentiment import (
 from app.services.finbert_service import finbert_service
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/sentiment", tags=["Sentiment"])
 
 
-# Existing endpoint: manual text prediction
+
 @router.post(
     "/predict",
     response_model=SentimentResponse,
@@ -29,14 +32,19 @@ def predict_sentiment(request: SentimentRequest):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    except Exception:
+    except Exception as exc:
+        status_code = getattr(exc, "status_code", None)
+        if isinstance(status_code, int) and 400 <= status_code < 600:
+            logger.error("Sentiment prediction upstream error (status=%s): %s", status_code, exc)
+            raise HTTPException(status_code=status_code, detail=str(exc))
+        logger.exception("Sentiment prediction failed unexpectedly")
         raise HTTPException(
             status_code=500,
             detail="Sentiment prediction failed."
         )
 
 
-# Public headline analysis intentionally does not persist user-submitted data.
+
 @router.post(
     "/analyze-article",
     response_model=ArticleSentimentResponse,
@@ -60,7 +68,12 @@ def analyze_article(request: ArticleSentimentRequest):
             }
         )
 
-    except Exception:
+    except Exception as exc:
+        status_code = getattr(exc, "status_code", None)
+        if isinstance(status_code, int) and 400 <= status_code < 600:
+            logger.error("Article sentiment upstream error (status=%s): %s", status_code, exc)
+            raise HTTPException(status_code=status_code, detail=str(exc))
+        logger.exception("Article sentiment analysis failed unexpectedly")
         raise HTTPException(
             status_code=500,
             detail="Article analysis failed."

@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from app.core.database import engine
 from app.api.sentiment import router as sentiment_router
-from app.api.news import router as news_router
+from app.api.news import cron_router, router as news_router
 from app.api.analysis import router as analysis_router
 import app.models
 from contextlib import asynccontextmanager
@@ -36,6 +36,7 @@ app = FastAPI(
 )
 app.include_router(sentiment_router)
 app.include_router(news_router)
+app.include_router(cron_router)
 app.include_router(analysis_router)
 
 # Allow our React frontend to communicate with FastAPI

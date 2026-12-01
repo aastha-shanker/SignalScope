@@ -1,7 +1,49 @@
+import logging
 import math
 import re
 
 from app.services.finbert_service import finbert_service
+
+logger = logging.getLogger(__name__)
+_MAX_CHARS = 1800  
+_MAX_CHUNKS = 4
+
+
+def _chunk_text(text: str, max_chars: int = _MAX_CHARS, max_chunks: int = _MAX_CHUNKS) -> list[str]:
+    """Split long text on whitespace boundaries into chunks within FinBERT's token budget."""
+    normalized = re.sub(r"\s+", " ", text).strip()
+    if not normalized:
+        return []
+    if len(normalized) <= max_chars:
+        return [normalized]
+
+    chunks: list[str] = []
+    start = 0
+    while start < len(normalized) and len(chunks) < max_chunks:
+        end = min(start + max_chars, len(normalized))
+        if end < len(normalized):
+            split_at = normalized.rfind(" ", start, end)
+            if split_at > start:
+                end = split_at
+        chunk = normalized[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        start = end + 1 if end < len(normalized) else end
+    return chunks
+
+
+def _aggregate_sentiment(results: list[dict], weights: list[int]) -> dict:
+    
+    totals = {"positive": 0.0, "negative": 0.0, "neutral": 0.0}
+    total_weight = 0.0
+    for result, weight in zip(results, weights):
+        norm = normalized_sentiment(result)
+        w = max(1, weight)
+        for label in totals:
+            totals[label] += norm["scores"][label] * w
+        total_weight += w
+    averaged = {label: round(totals[label] / total_weight, 4) for label in totals}
+    return normalized_sentiment({"scores": averaged})
 
 SENTENCE_PATTERN = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
 NUMBER_PATTERN = re.compile(r"(?:[$€£]\s?[\d,.]+(?:\s?(?:bn|billion|m|million|k))?|\b\d+(?:\.\d+)?%|\b\d+(?:\.\d+)?\s?(?:bn|billion|m|million)\b)", re.I)
@@ -71,8 +113,7 @@ def analyze_article(title: str, text: str, headline_only: bool = False) -> dict:
     items = sentences(text)
     if not items:
         raise ValueError("No analyzable sentences were found.")
-    overall = normalized_sentiment(finbert_service.predict(text[:12000]))
-    sentence_results = [{"text": item, **normalized_sentiment(finbert_service.predict(item))} for item in items]
+
     entities = _mentioned_entities(items)
     ranked = _rank(items, entities)
     primary, primary_entities = ranked[0]
@@ -80,7 +121,78 @@ def analyze_article(title: str, text: str, headline_only: bool = False) -> dict:
     if not takeaways and len(ranked) == 1:
         takeaways = [_attributed(primary, primary_entities, entities)]
     metrics = [{"value": value.strip(), "context": item} for item in items for value in NUMBER_PATTERN.findall(item)]
-    limitations = ["Summary is extractive: it selects source sentences rather than generating unsupported facts.", "Sentiment is FinBERT model output, not a price forecast or verified accuracy.", "Only figures explicitly present in the submitted text are shown."]
+    limitations = [
+        "Summary is extractive: it selects source sentences rather than generating unsupported facts.",
+        "Sentiment is FinBERT model output, not a price forecast or verified accuracy.",
+        "Only figures explicitly present in the submitted text are shown.",
+    ]
     if headline_only:
         limitations.insert(0, "This is headline-only analysis because no stored article body is available.")
-    return {"title": title, "summary": " ".join(takeaways[:4]) or primary, "what_happened": _attributed(primary, primary_entities, entities), "why_it_matters": _why_it_matters(primary), "takeaways": takeaways, "overall": overall, "sentences": sentence_results, "metrics": metrics[:12], "entities": entities, "chart": [{"name": "Positive", "value": overall["scores"]["positive"], "color": "#22C55E"}, {"name": "Negative", "value": overall["scores"]["negative"], "color": "#F87171"}, {"name": "Neutral", "value": overall["scores"]["neutral"], "color": "#64748B"}], "positive_factors": [result["text"] for result in sentence_results if result["sentiment"] == "positive"][:3], "risks": [result["text"] for result in sentence_results if result["sentiment"] == "negative"][:3], "limitations": limitations}
+
+    sentiment_available = True
+    sentiment_error: str | None = None
+    overall: dict | None = None
+    sentence_results: list[dict] = []
+    chart: list[dict] = []
+    positive_factors: list[str] = []
+    risks: list[str] = []
+
+    try:
+        chunks = _chunk_text(text)
+        batch_texts = chunks + items
+        if hasattr(finbert_service, "predict_batch"):
+            batch_results = finbert_service.predict_batch(batch_texts)
+        else:
+            batch_results = [finbert_service.predict(item) for item in batch_texts]
+
+        if len(batch_results) != len(batch_texts):
+            raise RuntimeError("Sentiment prediction count mismatch.")
+
+        chunk_results = batch_results[: len(chunks)]
+        sentence_predictions = batch_results[len(chunks) :]
+        overall = _aggregate_sentiment(chunk_results, [len(c) for c in chunks])
+        sentence_results = [
+            {"text": item, **normalized_sentiment(result)}
+            for item, result in zip(items, sentence_predictions)
+        ]
+        chart = [
+            {"name": "Positive", "value": overall["scores"]["positive"], "color": "#22C55E"},
+            {"name": "Negative", "value": overall["scores"]["negative"], "color": "#F87171"},
+            {"name": "Neutral", "value": overall["scores"]["neutral"], "color": "#64748B"},
+        ]
+        positive_factors = [result["text"] for result in sentence_results if result["sentiment"] == "positive"][:3]
+        risks = [result["text"] for result in sentence_results if result["sentiment"] == "negative"][:3]
+    except Exception as exc:
+        sentiment_available = False
+        sentiment_error = str(exc) or "Remote sentiment inference is currently unavailable."
+        logger.warning(
+            "Article sentiment inference unavailable; returning deterministic analysis only (category=%s): %s",
+            type(exc).__name__,
+            exc,
+        )
+        sentence_results = [
+            {"text": item, "sentiment": None, "confidence": None, "scores": None}
+            for item in items
+        ]
+        limitations.insert(
+            0,
+            "Sentiment analysis was unavailable for this request; summary, entities, and financial figures remain deterministic.",
+        )
+
+    return {
+        "title": title,
+        "summary": " ".join(takeaways[:4]) or primary,
+        "what_happened": _attributed(primary, primary_entities, entities),
+        "why_it_matters": _why_it_matters(primary),
+        "takeaways": takeaways,
+        "sentiment_available": sentiment_available,
+        "sentiment_error": sentiment_error,
+        "overall": overall,
+        "sentences": sentence_results,
+        "metrics": metrics[:12],
+        "entities": entities,
+        "chart": chart,
+        "positive_factors": positive_factors,
+        "risks": risks,
+        "limitations": limitations,
+    }

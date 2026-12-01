@@ -39,3 +39,7 @@ frontend/dist/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Downloaded FinBERT model (stored on Hugging Face)
+models/finbert/
+
