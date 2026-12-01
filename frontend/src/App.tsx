@@ -28,6 +28,7 @@ import { ExternalArticleLink } from "./components/ExternalArticleLink";
 import NewsIntelligence from "./pages/NewsIntelligence";
 import SentimentAnalysis from "./pages/SentimentAnalysis";
 import Watchlist from "./pages/Watchlist";
+import { Analytics } from '@vercel/analytics/react';
 
 const COLORS = {
   positive: "#22C55E",
@@ -121,7 +122,10 @@ function App() {
   });
 
   return (
-    <div className="min-h-screen bg-[#070B12] text-slate-200">
+    <>
+      <Analytics />
+
+      <div className="min-h-screen bg-[#070B12] text-slate-200">
       <div className="flex min-h-screen">
 
         {/* Sidebar */}
@@ -476,7 +480,8 @@ function App() {
           )}
         </main>
       </div>
-    </div>
+          </div>
+    </>
   );
 }
 
