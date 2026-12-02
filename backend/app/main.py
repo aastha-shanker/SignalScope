@@ -14,7 +14,9 @@ from app.services.scheduler_service import start_scheduler, stop_scheduler
 from app.core.security import configured_cors_origins, hsts_enabled, production_docs_enabled, production_mode
 
 logger = logging.getLogger(__name__)
-
+# Prevent API request URLs containing secrets from appearing in logs
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     start_scheduler()
