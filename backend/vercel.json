@@ -14,5 +14,13 @@
       "src": "/(.*)",
       "dest": "app/main.py"
     }
-  ]
+  ],
+  "schedules": {
+    "signalscope-hourly-news-ingestion": {
+      "schedule": "0 * * * *",
+      "timezone": "Asia/Kolkata",
+      "path": "/api/cron/ingest",
+      "requestMethod": "GET"
+    }
+  }
 }
